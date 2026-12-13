@@ -1,3 +1,7 @@
+const {
+    forgotPassword,
+    resetPassword
+} = require("../controllers/authController");
 const { body } = require("express-validator");
 
 const {
@@ -95,5 +99,43 @@ router.post(
     ],
 
     verifyEmailOTP
+);
+router.post(
+    "/forgot-password",
+    otpLimiter,
+
+    body("email")
+        .isString()
+        .bail()
+        .trim()
+        .isEmail()
+        .normalizeEmail(),
+
+    forgotPassword
+);
+
+router.post(
+    "/reset-password",
+    otpLimiter,
+
+    [
+        body("email")
+            .isString()
+            .bail()
+            .trim()
+            .isEmail()
+            .normalizeEmail(),
+
+        body("otp")
+            .isString()
+            .matches(/^\d{6}$/),
+
+        body("newPassword")
+            .isString()
+            .bail()
+            .isLength({ min: 15, max: 128 })
+    ],
+
+    resetPassword
 );
 module.exports = router;

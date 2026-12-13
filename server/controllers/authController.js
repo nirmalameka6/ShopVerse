@@ -1,4 +1,4 @@
-const { sendOTP } = require("../services/emailService");
+const { sendResetOTP } = require("../services/emailService"); const { sendOTP } = require("../services/emailService");
 
 const {
     generateOTP,
@@ -54,6 +54,8 @@ exports.register = async (req, res) => {
     }
 };
 exports.login = async (req, res) => {
+    req.session.userId = user._id.toString();
+    req.session.sessionVersion = user.sessionVersion ?? 0;
     try {
         const errors = validationResult(req);
 
@@ -298,6 +300,187 @@ exports.verifyEmailOTP = async (req, res) => {
     } catch (error) {
         return res.status(500).json({
             message: "Email verification failed"
+        });
+    }
+};
+exports.forgotPassword = async (req, res) => {
+    try {
+        const errors = validationResult(req);
+
+        if (!errors.isEmpty()) {
+            return res.status(400).json({
+                message: "Invalid email address"
+            });
+        }
+
+        const { email } = req.body;
+
+        const response = {
+            message: "If eligible, a password reset code will be sent."
+        };
+
+        const user = await User.findOne({
+            email,
+            isActive: true,
+            isEmailVerified: true
+        });
+
+        if (!user) {
+            return res.json(response);
+        }
+
+        const otp = generateOTP();
+
+        const otpHash = hashOTP(
+            `reset:${user._id}`,
+            otp
+        );
+
+        const updated = await User.findOneAndUpdate(
+            {
+                _id: user._id,
+                isActive: true,
+                isEmailVerified: true,
+
+                $or: [
+                    { resetOTPSentAt: { $exists: false } },
+                    {
+                        resetOTPSentAt: {
+                            $lte: new Date(Date.now() - 60000)
+                        }
+                    }
+                ]
+            },
+            {
+                $set: {
+                    resetOTPHash: otpHash,
+                    resetOTPExpires: new Date(Date.now() + 300000),
+                    resetOTPAttempts: 0,
+                    resetOTPSentAt: new Date()
+                }
+            }
+        );
+
+        if (updated) {
+            await sendResetOTP(user.email, otp);
+        }
+
+        return res.json(response);
+
+    } catch (error) {
+        console.error("Password reset email error:", error.name);
+
+        return res.json({
+            message: "If eligible, a password reset code will be sent."
+        });
+    }
+};
+exports.resetPassword = async (req, res) => {
+    try {
+        const errors = validationResult(req);
+
+        if (!errors.isEmpty()) {
+            return res.status(400).json({
+                message: "Invalid password reset details"
+            });
+        }
+
+        const { email, otp, newPassword } = req.body;
+
+        const user = await User.findOne({
+            email,
+            isActive: true,
+            isEmailVerified: true
+        });
+
+        const invalidResponse = {
+            message: "Invalid or expired reset code"
+        };
+
+        if (!user) {
+            return res.status(400).json(invalidResponse);
+        }
+
+        const otpHash = hashOTP(
+            `reset:${user._id}`,
+            otp
+        );
+
+        const filter = {
+            _id: user._id,
+            isActive: true,
+            isEmailVerified: true,
+            resetOTPExpires: { $gt: new Date() },
+            resetOTPAttempts: { $lt: 5 }
+        };
+
+        const validOTP = await User.exists({
+            ...filter,
+            resetOTPHash: otpHash
+        });
+
+        if (!validOTP) {
+
+            await User.updateOne(
+                {
+                    ...filter,
+                    resetOTPHash: {
+                        $exists: true,
+                        $ne: otpHash
+                    }
+                },
+                {
+                    $inc: { resetOTPAttempts: 1 }
+                }
+            );
+
+            return res.status(400).json(invalidResponse);
+        }
+
+        const hashedPassword = await argon2.hash(
+            newPassword,
+            {
+                type: argon2.argon2id,
+                memoryCost: 19456,
+                timeCost: 2,
+                parallelism: 1
+            }
+        );
+
+        const updated = await User.findOneAndUpdate(
+            {
+                ...filter,
+                resetOTPExpires: { $gt: new Date() },
+                resetOTPHash: otpHash
+            },
+            {
+                $set: {
+                    password: hashedPassword,
+                    resetOTPAttempts: 0
+                },
+
+                $inc: {
+                    sessionVersion: 1
+                },
+
+                $unset: {
+                    resetOTPHash: "",
+                    resetOTPExpires: ""
+                }
+            }
+        );
+
+        if (!updated) {
+            return res.status(400).json(invalidResponse);
+        }
+
+        return res.json({
+            message: "Password reset successful. Please login again."
+        });
+
+    } catch (error) {
+        return res.status(500).json({
+            message: "Password reset failed"
         });
     }
 };

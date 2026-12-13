@@ -18,8 +18,21 @@ exports.requireAuth = async (req, res, next) => {
             });
         }
 
-        req.user = user;
-        next();
+       if (
+    req.session.sessionVersion !==
+    (user.sessionVersion ?? 0)
+) {
+    return req.session.destroy(() => {
+        res.clearCookie("shopverse.sid");
+
+        res.status(401).json({
+            message: "Session expired. Please login again"
+        });
+    });
+}
+
+req.user = user;
+next();
 
     } catch (error) {
         res.status(500).json({
